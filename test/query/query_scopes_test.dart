@@ -493,7 +493,7 @@ void main() async {
         final scopedQuery = scope.apply(query);
 
         expect(scopedQuery.toSql(), contains('WHERE active = ?'));
-        expect(scopedQuery.getBindings(), contains(true));
+        expect(scopedQuery.getBindings(), [1]);
       });
 
       test('should apply SoftDeleteScope globally', () {
@@ -510,7 +510,7 @@ void main() async {
         final scopedQuery = scope.apply(query);
 
         expect(scopedQuery.toSql(), contains('WHERE published = ?'));
-        expect(scopedQuery.getBindings(), contains(true));
+        expect(scopedQuery.getBindings(), [1]);
       });
 
       test('should apply RecentScope ordering', () {

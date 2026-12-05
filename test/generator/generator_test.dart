@@ -1447,6 +1447,7 @@ void main() {
           CREATE TABLE IF NOT EXISTS roles (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name VARCHAR(255),
+            description TEXT,
             created_at TEXT,
             updated_at TEXT
           )
@@ -1467,44 +1468,29 @@ void main() {
         role2.name = 'User';
         await role2.save();
 
-        // Create pivot table entries (must match example models: 'user_roles')
-        try {
-          await Database.execute('''
-            CREATE TABLE IF NOT EXISTS user_roles (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              user_id INTEGER,
-              role_id INTEGER
-            )
-          ''');
+        await Database.execute('''
+          CREATE TABLE user_roles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            role_id INTEGER
+          )
+        ''');
+        await Database.execute(
+          'INSERT INTO user_roles (user_id, role_id) VALUES (?, ?), (?, ?)',
+          [user.id, role1.id, user.id, role2.id],
+        );
 
-          await Database.execute(
-            'INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)',
-            [user.id, role1.id],
-          );
-          await Database.execute(
-            'INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)',
-            [user.id, role2.id],
-          );
+        final userRoles = await user.relationships.belongsToMany<Role>('roles');
+        expect(
+          userRoles.map((r) => r.name),
+          unorderedEquals(['Admin', 'User']),
+        );
 
-          // Test BelongsToMany short API
-          final List<Role> userRoles = await user.relationships
-              .belongsToMany<Role>('roles');
-          expect(userRoles, hasLength(2));
-          expect(userRoles.map((r) => r.name), containsAll(['Admin', 'User']));
-
-          final List<User> roleUsers = await role1.relationships
-              .belongsToMany<User>('users');
-          expect(roleUsers, hasLength(1));
-          expect(roleUsers.first.id, equals(user.id));
-          expect(roleUsers.first.name, equals('Test User'));
-
-          print('✅ Generated models BelongsToMany short API test successful!');
-          print('✅ User roles count: ${userRoles.length}');
-          print('✅ Role users count: ${roleUsers.length}');
-        } catch (e) {
-          // If user_roles table doesn't exist or BelongsToMany is not fully implemented
-          print('⚠️ BelongsToMany test skipped: $e');
-        }
+        final roleUsers = await role1.relationships.belongsToMany<User>(
+          'users',
+        );
+        expect(roleUsers.single.id, user.id);
+        expect(roleUsers.single.name, 'Test User');
       });
     });
 

@@ -139,9 +139,9 @@ void main() {
         final doubleCondition = BasicWhereCondition('price', '<=', 99.99);
         expect(doubleCondition.getParameters(), equals([99.99]));
 
-        // Boolean value
+        // SQLite binds booleans as integers.
         final boolCondition = BasicWhereCondition('active', '=', true);
-        expect(boolCondition.getParameters(), equals([true]));
+        expect(boolCondition.getParameters(), equals([1]));
 
         // Null value
         final nullCondition = BasicWhereCondition('description', '=', null);
@@ -192,12 +192,13 @@ void main() {
           'text',
           99.99,
           true,
+          false,
           null,
         ]);
-        expect(condition.toSql(), equals('mixed_column IN (?, ?, ?, ?, ?)'));
+        expect(condition.toSql(), equals('mixed_column IN (?, ?, ?, ?, ?, ?)'));
         expect(
           condition.getParameters(),
-          equals([1, 'text', 99.99, true, null]),
+          equals([1, 'text', 99.99, 1, 0, null]),
         );
       });
 
