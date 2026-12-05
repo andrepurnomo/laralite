@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:laralite/laralite.dart';
 
@@ -23,13 +25,29 @@ void main() {
       expect(Database.databasePath, equals(':memory:'));
     });
 
-    test('should throw error when initializing twice', () async {
+    test('repeated initialization preserves the open database', () async {
+      await Database.initialize(databasePath: ':memory:');
+      await Database.execute('CREATE TABLE stock (quantity INTEGER)');
+      await Database.execute('INSERT INTO stock VALUES (1)');
+
       await Database.initialize(databasePath: ':memory:');
 
-      expect(
-        () => Database.initialize(databasePath: ':memory:'),
-        throwsStateError,
-      );
+      expect(await Database.query('SELECT quantity FROM stock'), [
+        {'quantity': 1},
+      ]);
+    });
+
+    test('concurrent initialization shares one ready connection', () async {
+      await Future.wait([
+        Laralite.initialize(databasePath: ':memory:'),
+        Database.initialize(databasePath: ':memory:'),
+      ]).timeout(const Duration(seconds: 5));
+
+      await Laralite.execute('CREATE TABLE stock (quantity INTEGER)');
+      await Laralite.execute('INSERT INTO stock VALUES (1)');
+      expect(await Database.query('SELECT quantity FROM stock'), [
+        {'quantity': 1},
+      ]);
     });
 
     test(
@@ -214,6 +232,73 @@ void main() {
       expect(result.first['balance'], equals(100));
     });
 
+    test(
+      'concurrent transactions and statements stay outside a rollback',
+      () async {
+        await Database.initialize(databasePath: ':memory:');
+        await Database.execute(
+          'CREATE TABLE stock (quantity INTEGER NOT NULL)',
+        );
+        await Database.execute('CREATE TABLE writes (source TEXT NOT NULL)');
+        await Database.execute('INSERT INTO stock VALUES (1)');
+
+        final changed = Completer<void>();
+        final release = Completer<void>();
+        final first = Database.withTransaction(() async {
+          await Database.execute('UPDATE stock SET quantity = 0');
+          changed.complete();
+          await release.future;
+          throw StateError('simulated failed transaction');
+        });
+        final rolledBack = expectLater(first, throwsStateError);
+        await changed.future;
+        final outsideRead = Database.query('SELECT quantity FROM stock');
+        final outsideWrite = Database.execute(
+          "INSERT INTO writes VALUES ('direct')",
+        );
+        final batch = Database.transaction([
+          "INSERT INTO writes VALUES ('batch')",
+        ]);
+        final second = Database.withTransaction(() async {
+          final quantity = (await Database.query(
+            'SELECT quantity FROM stock',
+          )).single['quantity'];
+          await Database.withTransaction(() async {
+            await Database.transaction([
+              "INSERT INTO writes VALUES ('nested')",
+            ]);
+          });
+          await Database.execute('UPDATE stock SET quantity = quantity - 1');
+          return quantity;
+        });
+        final operations = Future.wait<Object?>([
+          rolledBack,
+          outsideRead,
+          outsideWrite,
+          batch,
+          second,
+        ]);
+        release.complete();
+        await operations;
+
+        expect(await outsideRead, [
+          {'quantity': 1},
+        ]);
+        expect(await second, 1);
+        expect(await Database.query('SELECT quantity FROM stock'), [
+          {'quantity': 0},
+        ]);
+        expect(
+          await Database.query('SELECT source FROM writes ORDER BY rowid'),
+          [
+            {'source': 'direct'},
+            {'source': 'batch'},
+            {'source': 'nested'},
+          ],
+        );
+      },
+    );
+
     test('should handle foreign key constraints', () async {
       await Database.initialize(databasePath: ':memory:');
 
@@ -328,20 +413,14 @@ void main() {
       expect(Database.databasePath, equals('test.db'));
     });
 
-    test('should handle singleton behavior properly', () async {
-      await Database.initialize(databasePath: ':memory:');
-
-      // Should throw when trying to initialize again
-      expect(
-        () => Database.initialize(databasePath: ':memory:'),
-        throwsStateError,
-      );
-
-      // But should work after reset
+    test('both APIs can reopen the singleton after close', () async {
+      await Laralite.initialize(databasePath: ':memory:');
+      await Laralite.execute('CREATE TABLE stock (quantity INTEGER)');
       await Database.close();
-      Database.reset();
-      await Database.initialize(databasePath: ':memory:');
-      expect(Database.isInitialized, isTrue);
+      expect(Laralite.isInitialized, isFalse);
+
+      await Laralite.initialize(databasePath: ':memory:');
+      expect(await Database.tableExists('stock'), isFalse);
     });
 
     test('should properly cleanup resources on close', () async {

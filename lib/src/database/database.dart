@@ -5,19 +5,21 @@ import 'database_connection.dart';
 /// Main database class for laralite
 class Database {
   static bool _initialized = false;
+  static Future<void>? _initializing;
 
   /// Initialize the database with the given database name
   ///
   /// The database file will be created in the application's documents directory
   /// if [databasePath] is not provided.
+  /// Calls share the first initialization until the database is closed.
   static Future<void> initialize({
     String? databasePath,
     String databaseName = 'laralite.db',
     String? encryptionKey,
   }) async {
-    if (_initialized) {
-      return; // Already initialized, skip silently
-    }
+    if (_initialized) return;
+    final pending = _initializing;
+    if (pending != null) return pending;
 
     String dbPath;
     if (databasePath != null) {
@@ -28,8 +30,19 @@ class Database {
       dbPath = path.join(Directory.current.path, databaseName);
     }
 
-    await DatabaseConnection.initialize(dbPath, encryptionKey: encryptionKey);
-    _initialized = true;
+    final initialization =
+        DatabaseConnection.initialize(
+          dbPath,
+          encryptionKey: encryptionKey,
+        ).then((_) {
+          _initialized = true;
+        });
+    _initializing = initialization;
+    try {
+      await initialization;
+    } finally {
+      _initializing = null;
+    }
   }
 
   /// Execute a raw SQL query and return results

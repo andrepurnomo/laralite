@@ -5,8 +5,6 @@ import 'database/database.dart';
 /// This class serves as the main entry point for Laralite ORM,
 /// providing initialization and configuration methods.
 class Laralite {
-  static bool _initialized = false;
-
   /// Initialize Laralite with database configuration
   ///
   /// The database file will be created in the application's documents directory
@@ -20,19 +18,11 @@ class Laralite {
     String? databasePath,
     String databaseName = 'laralite.db',
     String? encryptionKey,
-  }) async {
-    if (_initialized) {
-      return; // Already initialized, skip silently
-    }
-
-    await Database.initialize(
-      databasePath: databasePath,
-      databaseName: databaseName,
-      encryptionKey: encryptionKey,
-    );
-
-    _initialized = true;
-  }
+  }) => Database.initialize(
+    databasePath: databasePath,
+    databaseName: databaseName,
+    encryptionKey: encryptionKey,
+  );
 
   /// Execute a raw SQL query and return results
   ///
@@ -122,12 +112,7 @@ class Laralite {
   /// ```dart
   /// await Laralite.close();
   /// ```
-  static Future<void> close() async {
-    if (!_initialized) return;
-
-    await Database.close();
-    _initialized = false;
-  }
+  static Future<void> close() => Database.close();
 
   /// Reset Laralite (useful for testing)
   ///
@@ -135,20 +120,17 @@ class Laralite {
   /// ```dart
   /// Laralite.reset(); // For testing purposes
   /// ```
-  static void reset() {
-    Database.reset();
-    _initialized = false;
-  }
+  static void reset() => Database.reset();
 
   /// Get the database file path
   static String? get databasePath => Database.databasePath;
 
   /// Check if Laralite is initialized
-  static bool get isInitialized => _initialized;
+  static bool get isInitialized => Database.isInitialized;
 
   /// Ensure Laralite is initialized before operations
   static void _ensureInitialized() {
-    if (!_initialized) {
+    if (!isInitialized) {
       throw StateError(
         'Laralite not initialized. Call Laralite.initialize() first.',
       );

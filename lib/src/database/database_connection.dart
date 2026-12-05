@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:isolate';
 import 'database_isolate.dart';
 
@@ -10,7 +11,13 @@ class DatabaseConnection {
   SendPort? _isolateSendPort;
   Isolate? _isolate;
   ReceivePort? _receivePort;
-  bool _inTransaction = false;
+  final _transactionZone = Object();
+  Object? _activeTransaction;
+  Future<void>? _pendingOperation;
+
+  bool get _ownsTransaction =>
+      _activeTransaction != null &&
+      identical(Zone.current[_transactionZone], _activeTransaction);
 
   DatabaseConnection._();
 
@@ -77,7 +84,7 @@ class DatabaseConnection {
   Future<List<Map<String, dynamic>>> query(
     String sql, [
     List<dynamic>? parameters,
-  ]) async {
+  ]) => _runInOrder(() async {
     if (_isolateSendPort == null) {
       throw StateError(
         'Database not initialized. Call DatabaseConnection.initialize() first.',
@@ -102,10 +109,13 @@ class DatabaseConnection {
     }
 
     return response.result as List<Map<String, dynamic>>;
-  }
+  });
 
   /// Execute an insert/update/delete statement
-  Future<int> execute(String sql, [List<dynamic>? parameters]) async {
+  Future<int> execute(
+    String sql, [
+    List<dynamic>? parameters,
+  ]) => _runInOrder(() async {
     if (_isolateSendPort == null) {
       throw StateError(
         'Database not initialized. Call DatabaseConnection.initialize() first.',
@@ -130,10 +140,17 @@ class DatabaseConnection {
     }
 
     return response.result as int;
-  }
+  });
 
   /// Execute multiple statements in a transaction
-  Future<void> transaction(List<String> statements) async {
+  Future<void> transaction(List<String> statements) => _runInOrder(() async {
+    if (_ownsTransaction) {
+      for (final statement in statements) {
+        await execute(statement);
+      }
+      return;
+    }
+
     if (_isolateSendPort == null) {
       throw StateError(
         'Database not initialized. Call DatabaseConnection.initialize() first.',
@@ -155,55 +172,68 @@ class DatabaseConnection {
     if (response.error != null) {
       throw Exception('Database transaction failed: ${response.error}');
     }
-  }
+  });
 
   /// Execute a function within a transaction context
   ///
   /// Automatically commits on success and rolls back on error.
   /// Returns the result of the callback function.
-  /// If already in a transaction, executes callback without creating nested transaction.
-  Future<T> withTransaction<T>(Future<T> Function() callback) async {
-    if (_isolateSendPort == null) {
-      throw StateError(
-        'Database not initialized. Call DatabaseConnection.initialize() first.',
-      );
-    }
+  /// Nested calls from the same callback reuse the transaction.
+  Future<T> withTransaction<T>(Future<T> Function() callback) => _runInOrder(
+    () async {
+      if (_ownsTransaction) return callback();
 
-    // If already in transaction, just execute callback
-    if (_inTransaction) {
-      return await callback();
-    }
-
-    // Begin transaction
-    _inTransaction = true;
-    await execute('BEGIN TRANSACTION');
-
-    try {
-      // Execute the callback
-      final result = await callback();
-
-      // Commit transaction on success
-      await execute('COMMIT');
-      _inTransaction = false;
-
-      return result;
-    } catch (error) {
-      // Rollback transaction on error
-      _inTransaction = false;
+      final token = Object();
+      _activeTransaction = token;
       try {
-        await execute('ROLLBACK');
-      } catch (rollbackError) {
-        // Log rollback error but throw original error
-        print('Warning: Failed to rollback transaction: $rollbackError');
+        return await runZoned(() async {
+          await execute('BEGIN TRANSACTION');
+          try {
+            final result = await callback();
+            await execute('COMMIT');
+            return result;
+          } catch (_) {
+            try {
+              await execute('ROLLBACK');
+            } catch (rollbackError) {
+              print('Warning: Failed to rollback transaction: $rollbackError');
+            }
+            rethrow;
+          }
+        }, zoneValues: {_transactionZone: token});
+      } finally {
+        _activeTransaction = null;
       }
+    },
+    exclusive: true,
+  );
 
-      // Rethrow the original error
-      rethrow;
+  Future<T> _runInOrder<T>(
+    Future<T> Function() operation, {
+    bool exclusive = false,
+  }) async {
+    if (_ownsTransaction) return operation();
+
+    // The isolate already handles the order of individual SQL requests.
+    final previous = _pendingOperation;
+    if (previous == null && !exclusive) return operation();
+
+    // Hold independent requests until the active transaction finishes.
+    final finished = Completer<void>();
+    _pendingOperation = finished.future;
+    try {
+      if (previous != null) await previous;
+      return await operation();
+    } finally {
+      if (identical(_pendingOperation, finished.future)) {
+        _pendingOperation = null;
+      }
+      finished.complete();
     }
   }
 
   /// Close the database connection and isolate
-  Future<void> close() async {
+  Future<void> close() => _runInOrder(() async {
     // Ask isolate to dispose the SQLite database cleanly first
     if (_isolateSendPort != null) {
       final responsePort = ReceivePort();
@@ -226,7 +256,7 @@ class DatabaseConnection {
     _receivePort?.close();
     _receivePort = null;
     _isolateSendPort = null;
-  }
+  });
 
   /// Reset the singleton instance (useful for testing)
   static void reset() {
